@@ -9,8 +9,8 @@ import (
 )
 
 // main wires environment-variable configuration into the client,
-// publisher, and dedupe state, then polls forever until the process is
-// killed — there's no shutdown path, graceful or otherwise.
+// publisher, and seen set, then polls forever until the process is
+// killed. There's no shutdown path, graceful or otherwise.
 func main() {
 	// JSON output so a log aggregator sitting in front of the cluster
 	// (or just `kubectl logs` piped through jq) can filter/query on fields

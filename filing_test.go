@@ -110,10 +110,12 @@ func TestFindPrimaryXML(t *testing.T) {
 // 0, which panics inside time.NewTicker. 1e6 gives a 1-microsecond
 // interval: comfortably fast, comfortably away from that edge.
 //
-// BaseURL is a placeholder here — fetchIndexJSON takes a full URL as a
+// BaseURL is a placeholder here. fetchIndexJSON takes a full URL as a
 // parameter and never consults client.baseURL, so it's irrelevant for
-// these tests. It matters once we test pollOnce, which DOES resolve URLs
-// through client.baseURL via dailyIndexURL/resolveFilingXML.
+// these tests. The pollOnce tests in main_test.go do need it, since
+// pollOnce resolves URLs through client.baseURL via
+// dailyIndexURL/resolveFilingXML, so they build their own client with
+// BaseURL pointed at the fake server.
 func testEdgarClient() *edgarClient {
 	return newEdgarClient(EdgarClientConfig{
 		UserAgent:         "edgar-fetcher-test/0.1",
