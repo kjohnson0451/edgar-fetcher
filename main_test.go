@@ -79,9 +79,10 @@ func newFakeSECServer(t *testing.T, paths map[string]secResponse) *httptest.Serv
 }
 
 func TestPollOnce_DailyIndexFails(t *testing.T) {
-	// Server 404s on everything, including the daily index itself —
+	// Server 500s on everything, including the daily index itself.
 	// pollOnce should return that error immediately, without ever
-	// reaching the per-filing loop.
+	// reaching the per-filing loop. (Not 404: fetchDailyIndex treats
+	// that as "not published yet" and returns no error.)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
