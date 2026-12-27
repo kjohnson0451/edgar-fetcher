@@ -8,7 +8,7 @@ SCHEMA_DIR  := .schema
 SCHEMA_FILE := $(SCHEMA_DIR)/filing-envelope.schema.json
 
 hooks:
-	pip install pre-commit --break-system-packages
+	pipx install --force pre-commit
 	pre-commit install --install-hooks
 
 fetch-schema:
