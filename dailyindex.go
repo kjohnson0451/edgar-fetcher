@@ -3,12 +3,37 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"time"
 )
+
+// lookbackDays is how many calendar days each poll checks, including today.
+// See ADR-0009.
+const lookbackDays = 4
+
+// errDailyIndexNotFound means SEC has no index file for the requested date:
+// a weekend, a holiday, or a file that isn't published yet. It's expected
+// during normal polling. Callers check for it with errors.Is.
+var errDailyIndexNotFound = errors.New("daily index not found")
+
+// lookbackDates returns the calendar days to check, oldest first, so filings
+// about to leave the window are tried before newer ones. "Today" is the date
+// in location at the instant now.
+//
+// It steps back with AddDate because a day isn't always 24 hours: subtracting
+// 24-hour blocks can land on the wrong date around a clock change.
+func lookbackDates(now time.Time, location *time.Location) []time.Time {
+	today := now.In(location)
+	dates := make([]time.Time, 0, lookbackDays)
+	for daysBack := lookbackDays - 1; daysBack >= 0; daysBack-- {
+		dates = append(dates, today.AddDate(0, 0, -daysBack))
+	}
+	return dates
+}
 
 // dailyIndexURL builds the URL for a given day's form-sorted index file,
 // under whatever host baseURL points at. EDGAR groups these by calendar
@@ -31,6 +56,9 @@ func dailyIndexURL(baseURL string, date time.Time) string {
 // this format for backward compatibility since the 1990s. We locate column
 // boundaries from the header row itself rather than hardcoding character
 // offsets, since EDGAR has shifted exact widths across format eras before.
+//
+// A 404 returns an error wrapping errDailyIndexNotFound, so callers can tell
+// a missing index apart from one that has no matching filings.
 func fetchDailyIndex(ctx context.Context, client *edgarClient, date time.Time, formType string) ([]FilingRef, error) {
 	url := dailyIndexURL(client.baseURL, date)
 
@@ -45,12 +73,8 @@ func fetchDailyIndex(ctx context.Context, client *edgarClient, date time.Time, f
 	}
 	defer resp.Body.Close()
 
-	// A 404 here usually just means EDGAR hasn't published today's index yet
-	// (early in the day, or a weekend/holiday with no filings). That's a
-	// normal, expected condition for a polling loop — not an error worth
-	// logging as a failure.
 	if resp.StatusCode == http.StatusNotFound {
-		return nil, nil
+		return nil, fmt.Errorf("%w: %s", errDailyIndexNotFound, url)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("daily index %s returned status %d", url, resp.StatusCode)

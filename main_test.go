@@ -7,7 +7,24 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
+
+// testNow is the fixed poll time used by pollOnce tests: noon Eastern on
+// 2026-09-10, so the lookback window is September 7 through 10.
+var testNow = time.Date(2026, time.September, 10, 16, 0, 0, 0, time.UTC)
+
+// testIndexPath is the daily index path for testNow's Eastern date.
+const testIndexPath = "/Archives/edgar/daily-index/2026/QTR3/form.20260910.idx"
+
+func loadSECLocation(t *testing.T) *time.Location {
+	t.Helper()
+	location, err := time.LoadLocation(secTimeZone)
+	if err != nil {
+		t.Fatalf("loading %s: %v", secTimeZone, err)
+	}
+	return location
+}
 
 // fakePublisher is a minimal FilingPublisher for tests — this is the exact
 // seam FilingPublisher was designed for (see publisher.go's comment): swap
@@ -53,24 +70,19 @@ type secResponse struct {
 	body   string
 }
 
-// newFakeSECServer routes on request path rather than exact URL:
-//   - The daily-index request's exact path embeds TODAY'S real date (see
-//     dailyIndexURL) — a test can't control that, so we match on prefix,
-//     not an exact string. Matching exactly would make this test pass
-//     today and silently break tomorrow.
-//   - index.json / document requests use fixed CIK+accession paths we
-//     control completely, so those ARE matched exactly, via the paths map.
+// newFakeSECServer replies to each request path registered in paths. A
+// daily-index path that isn't registered gets a 404, as SEC returns for a
+// date with no index. Any other unregistered path fails the test.
 func newFakeSECServer(t *testing.T, paths map[string]secResponse) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/Archives/edgar/daily-index/") {
-			w.WriteHeader(http.StatusOK)
-			w.Write([]byte(dailyIndexFixture))
-			return
-		}
 		if resp, ok := paths[r.URL.Path]; ok {
 			w.WriteHeader(resp.status)
 			w.Write([]byte(resp.body))
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/Archives/edgar/daily-index/") {
+			w.WriteHeader(http.StatusNotFound)
 			return
 		}
 		t.Errorf("fake server got an unexpected request: %s", r.URL.Path)
@@ -79,10 +91,10 @@ func newFakeSECServer(t *testing.T, paths map[string]secResponse) *httptest.Serv
 }
 
 func TestPollOnce_DailyIndexFails(t *testing.T) {
-	// Server 500s on everything, including the daily index itself.
-	// pollOnce should return that error immediately, without ever
-	// reaching the per-filing loop. (Not 404: fetchDailyIndex treats
-	// that as "not published yet" and returns no error.)
+	// Server 500s on everything, including every date's daily index.
+	// pollOnce should return an error without ever reaching the per-filing
+	// loop. (Not 404: pollOnce treats that as "no index for this date" and
+	// returns no error.)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
@@ -96,7 +108,7 @@ func TestPollOnce_DailyIndexFails(t *testing.T) {
 	publisher := &fakePublisher{}
 	seen := make(map[string]struct{})
 
-	err := pollOnce(context.Background(), client, publisher, seen)
+	err := pollOnce(context.Background(), client, publisher, seen, testNow, loadSECLocation(t))
 
 	if err == nil {
 		t.Fatal("got nil error, want one propagated from fetchDailyIndex")
@@ -111,6 +123,8 @@ func TestPollOnce_DailyIndexFails(t *testing.T) {
 
 func TestPollOnce_MixedBatch(t *testing.T) {
 	server := newFakeSECServer(t, map[string]secResponse{
+		testIndexPath: {status: http.StatusOK, body: dailyIndexFixture},
+
 		// RESOLVE_FAIL: index.json 404s, so resolveFilingXML fails.
 		"/Archives/edgar/data/1000002/000100000226000002/index.json": {status: http.StatusNotFound},
 
@@ -154,7 +168,7 @@ func TestPollOnce_MixedBatch(t *testing.T) {
 		"0001000000-26-000000": {}, // pre-seed ALREADY_SEEN as already processed
 	}
 
-	err := pollOnce(context.Background(), client, publisher, seen)
+	err := pollOnce(context.Background(), client, publisher, seen, testNow, loadSECLocation(t))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -191,5 +205,127 @@ func TestPollOnce_MixedBatch(t *testing.T) {
 	}
 	if publishedAccessions["0001000006-26-000006"] {
 		t.Error("REJECTED's accession appears in published — it should have been rejected, not succeeded")
+	}
+}
+
+// singleFilingIndex is a daily index with one Form 4 filing, resolvable
+// through singleFilingPaths.
+const singleFilingIndex = `Form Type   Company Name                    CIK         Date Filed  File Name
+4           Clean Success Co                1000005     2026-09-10  edgar/data/1000005/0001000005-26-000005.txt`
+
+const singleFilingAccession = "0001000005-26-000005"
+
+// singleFilingPaths returns the responses that resolve singleFilingIndex's
+// filing, plus the given daily-index responses.
+func singleFilingPaths(indexes map[string]secResponse) map[string]secResponse {
+	paths := map[string]secResponse{
+		"/Archives/edgar/data/1000005/000100000526000005/index.json":      {status: http.StatusOK, body: validIndexJSON},
+		"/Archives/edgar/data/1000005/000100000526000005/primary_doc.xml": {status: http.StatusOK, body: validDocXML},
+	}
+	for path, response := range indexes {
+		paths[path] = response
+	}
+	return paths
+}
+
+// failOncePublisher fails its first Publish call with a transient error and
+// accepts every later one.
+type failOncePublisher struct {
+	attempts  int
+	published []FilingEnvelope
+}
+
+func (p *failOncePublisher) Publish(ctx context.Context, envelope FilingEnvelope) error {
+	p.attempts++
+	if p.attempts == 1 {
+		return fmt.Errorf("simulated transient failure")
+	}
+	p.published = append(p.published, envelope)
+	return nil
+}
+
+func TestPollOnce_Lookback(t *testing.T) {
+	const (
+		september8Index = "/Archives/edgar/daily-index/2026/QTR3/form.20260908.idx"
+		september9Index = "/Archives/edgar/daily-index/2026/QTR3/form.20260909.idx"
+	)
+	filingIndex := secResponse{status: http.StatusOK, body: singleFilingIndex}
+
+	// Dates without an entry in indexes return a 404.
+	tests := []struct {
+		name            string
+		indexes         map[string]secResponse
+		wantErrContains string // empty means "expect no error"
+	}{
+		{
+			name:    "missing indexes do not stop a later date or return an error",
+			indexes: map[string]secResponse{testIndexPath: filingIndex},
+		},
+		{
+			name: "a failed index does not stop a later date but is returned",
+			indexes: map[string]secResponse{
+				september8Index: {status: http.StatusInternalServerError},
+				testIndexPath:   filingIndex,
+			},
+			wantErrContains: "2026-09-08",
+		},
+		{
+			name: "a filing listed on two dates is published once",
+			indexes: map[string]secResponse{
+				september9Index: filingIndex,
+				testIndexPath:   filingIndex,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := newFakeSECServer(t, singleFilingPaths(tt.indexes))
+			defer server.Close()
+			client := newEdgarClient(EdgarClientConfig{
+				UserAgent:         "edgar-fetcher-test/0.1",
+				RequestsPerSecond: 1_000_000,
+				BaseURL:           server.URL,
+			})
+			publisher := &fakePublisher{}
+
+			err := pollOnce(context.Background(), client, publisher, make(map[string]struct{}), testNow, loadSECLocation(t))
+
+			if tt.wantErrContains == "" && err != nil {
+				t.Errorf("unexpected error: %v", err)
+			}
+			if tt.wantErrContains != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErrContains)) {
+				t.Errorf("got error %v, want one containing %q", err, tt.wantErrContains)
+			}
+			if len(publisher.published) != 1 || publisher.published[0].AccessionNumber != singleFilingAccession {
+				t.Errorf("published = %+v, want only %s", publisher.published, singleFilingAccession)
+			}
+		})
+	}
+}
+
+// A filing whose publish fails stays out of seen, so a filing from an earlier
+// date is retried on the next cycle.
+func TestPollOnce_RetriesFilingFromEarlierDate(t *testing.T) {
+	server := newFakeSECServer(t, singleFilingPaths(map[string]secResponse{
+		"/Archives/edgar/daily-index/2026/QTR3/form.20260909.idx": {status: http.StatusOK, body: singleFilingIndex},
+	}))
+	defer server.Close()
+	client := newEdgarClient(EdgarClientConfig{
+		UserAgent:         "edgar-fetcher-test/0.1",
+		RequestsPerSecond: 1_000_000,
+		BaseURL:           server.URL,
+	})
+	publisher := &failOncePublisher{}
+	seen := make(map[string]struct{})
+
+	for cycle := 1; cycle <= 3; cycle++ {
+		if err := pollOnce(context.Background(), client, publisher, seen, testNow, loadSECLocation(t)); err != nil {
+			t.Fatalf("cycle %d: unexpected error: %v", cycle, err)
+		}
+	}
+
+	if publisher.attempts != 2 || len(publisher.published) != 1 {
+		t.Errorf("got %d attempts and %d published, want 2 and 1", publisher.attempts, len(publisher.published))
 	}
 }
