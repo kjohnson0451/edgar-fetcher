@@ -68,9 +68,9 @@ func TestHTTPPublisher_Publish_SendsCorrectRequest(t *testing.T) {
 // TestHTTPPublisher_Publish_StatusHandling mirrors fetchIndexJSON's
 // table-driven status test — same technique, applied here to Publish's
 // slightly different rule: it treats ANYTHING >= 300 as an error
-// (fetchIndexJSON only accepted an exact 200). Within that, only 4xx is
-// ErrFilingRejected. The 400, 499, and 500 cases sit on the edges of the
-// 4xx check, so an off-by-one in either bound fails one of them.
+// (fetchIndexJSON only accepted an exact 200). Within that, only 422 is
+// ErrFilingRejected. The 421 and 423 cases sit on either side of it, and 404
+// is what a parser without the filings route returns.
 func TestHTTPPublisher_Publish_StatusHandling(t *testing.T) {
 	tests := []struct {
 		name            string
@@ -82,9 +82,11 @@ func TestHTTPPublisher_Publish_StatusHandling(t *testing.T) {
 		{name: "200 OK returns no error", status: http.StatusOK},
 		{name: "204 No Content is still under 300, no error", status: http.StatusNoContent},
 		{name: "300 is the >= 300 boundary — treated as an error", status: http.StatusMultipleChoices, wantErrContains: "status 300"},
-		{name: "400 is the lower 4xx boundary, rejected", status: http.StatusBadRequest, wantErrContains: "status 400", wantRejected: true},
+		{name: "400 is not rejected", status: http.StatusBadRequest, wantErrContains: "status 400"},
+		{name: "404 is not rejected and carries the parser's reason", status: http.StatusNotFound, body: "no such route", wantErrContains: "status 404: no such route"},
+		{name: "421 is just below 422, not rejected", status: http.StatusMisdirectedRequest, wantErrContains: "status 421"},
 		{name: "422 is rejected and carries the parser's reason", status: http.StatusUnprocessableEntity, body: "unsupported form type", wantErrContains: "unsupported form type", wantRejected: true},
-		{name: "499 is the upper 4xx boundary, rejected", status: 499, wantErrContains: "status 499", wantRejected: true},
+		{name: "423 is just above 422, not rejected", status: http.StatusLocked, wantErrContains: "status 423"},
 		{name: "500 returns an error mentioning the status, not rejected", status: http.StatusInternalServerError, wantErrContains: "status 500"},
 	}
 
