@@ -1,8 +1,10 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Fixture rows below are hand-aligned to the column offsets produced by
@@ -182,5 +184,52 @@ func TestParseFormIndex_ShiftedColumns_SilentlyDropsMatchingFilings(t *testing.T
 
 	if len(refs) != 0 {
 		t.Errorf("got %d refs, want 0 — a genuine Form 4 filing should have silently vanished due to the column shift, not survived: %+v", len(refs), refs)
+	}
+}
+
+func TestLookbackDates(t *testing.T) {
+	location := loadSECLocation(t)
+
+	tests := []struct {
+		name string
+		now  time.Time
+		want []string
+	}{
+		{
+			name: "uses the Eastern date when UTC is already on the next day",
+			now:  time.Date(2026, time.September, 11, 2, 0, 0, 0, time.UTC),
+			want: []string{"2026-09-07", "2026-09-08", "2026-09-09", "2026-09-10"},
+		},
+		{
+			name: "crosses a year boundary",
+			now:  time.Date(2027, time.January, 2, 12, 0, 0, 0, location),
+			want: []string{"2026-12-30", "2026-12-31", "2027-01-01", "2027-01-02"},
+		},
+		{
+			// November 1 lasts 25 hours, so 24 hours before 23:30 is still
+			// November 1. Subtracting hours would repeat that date.
+			name: "does not repeat a date when clocks go back",
+			now:  time.Date(2026, time.November, 1, 23, 30, 0, 0, location),
+			want: []string{"2026-10-29", "2026-10-30", "2026-10-31", "2026-11-01"},
+		},
+		{
+			// March 14 lasts 23 hours, so 24 hours before 00:30 on March 15
+			// is March 13. Subtracting hours would skip March 14.
+			name: "does not skip a date when clocks go forward",
+			now:  time.Date(2027, time.March, 15, 0, 30, 0, 0, location),
+			want: []string{"2027-03-12", "2027-03-13", "2027-03-14", "2027-03-15"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []string
+			for _, date := range lookbackDates(tt.now, location) {
+				got = append(got, date.Format("2006-01-02"))
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("got %v, want %v", got, tt.want)
+			}
+		})
 	}
 }

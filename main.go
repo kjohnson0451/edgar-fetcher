@@ -3,10 +3,15 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"time"
+	_ "time/tzdata" // embeds time zone data, which minimal images often lack
 )
+
+// secTimeZone is the zone SEC's daily index dates follow. See ADR-0009.
+const secTimeZone = "America/New_York"
 
 // main wires environment-variable configuration into the client,
 // publisher, and seen set, then polls forever until the process is
@@ -27,6 +32,12 @@ func main() {
 	pollInterval := getEnvDuration("POLL_INTERVAL", 15*time.Minute)
 	baseURL := getEnv("EDGAR_BASE_URL", "https://www.sec.gov")
 
+	secLocation, err := time.LoadLocation(secTimeZone)
+	if err != nil {
+		slog.Error("loading time zone failed", "time_zone", secTimeZone, "error", err)
+		os.Exit(1)
+	}
+
 	client := newEdgarClient(EdgarClientConfig{
 		UserAgent:         userAgent,
 		RequestsPerSecond: 4.0, // comfortably under SEC's 10 req/sec ceiling
@@ -36,9 +47,9 @@ func main() {
 
 	// In-memory only — resets on pod restart. That's a known gap, not an
 	// oversight: durable dedupe state needs a StatefulSet/database, which
-	// doesn't exist yet. Until then, a restart may re-publish a day's
-	// filings once; edgar-parser should treat re-parses as idempotent
-	// rather than assume fetcher guarantees exactly-once delivery.
+	// doesn't exist yet. Until then, a restart may re-publish every filing
+	// in the lookback window once; edgar-parser should treat re-parses as
+	// idempotent rather than assume fetcher guarantees exactly-once delivery.
 	seen := make(map[string]struct{})
 
 	ctx := context.Background()
@@ -50,36 +61,56 @@ func main() {
 	)
 
 	for {
-		if err := pollOnce(ctx, client, publisher, seen); err != nil {
+		if err := pollOnce(ctx, client, publisher, seen, time.Now(), secLocation); err != nil {
 			slog.Error("poll cycle failed", "error", err)
 		}
 		time.Sleep(pollInterval)
 	}
 }
 
-// pollOnce runs one poll cycle: fetch today's Form 4 daily index, then
-// resolve and publish each not-yet-seen filing. Its error return only ever
-// reflects fetchDailyIndex failing outright — a per-filing failure
-// (resolveFilingXML or Publish erroring) is logged and skipped, never
-// propagated, so a bad filing can't block the rest of the day's batch. A
-// filing is added to seen after resolve and publish both succeed, or when
-// the parser rejects it outright (ErrFilingRejected, a 4xx). Any other
-// Publish failure leaves it eligible for retry on the next cycle. See
-// main_test.go for the exact behavior this locks in, including what
-// happens to duplicate accession numbers.
-func pollOnce(ctx context.Context, client *edgarClient, publisher FilingPublisher, seen map[string]struct{}) error {
-	today := time.Now().UTC()
+// pollOnce runs one poll cycle: for each date in the lookback window ending
+// at now, fetch the Form 4 daily index and publish its not-yet-seen filings.
+//
+// No date can stop the others from being checked. A missing index is logged
+// and skipped. Any other index failure is collected, and the returned error
+// joins all of them. Per-filing failures are never returned; see
+// publishNewFilings.
+func pollOnce(ctx context.Context, client *edgarClient, publisher FilingPublisher, seen map[string]struct{}, now time.Time, location *time.Location) error {
+	var indexErrors []error
 
-	refs, err := fetchDailyIndex(ctx, client, today, "4")
-	if err != nil {
-		return err
+	for _, date := range lookbackDates(now, location) {
+		dateText := date.Format("2006-01-02")
+
+		refs, err := fetchDailyIndex(ctx, client, date, "4")
+		if errors.Is(err, errDailyIndexNotFound) {
+			slog.Info("no daily index for date", "date", dateText)
+			continue
+		}
+		if err != nil {
+			indexErrors = append(indexErrors, fmt.Errorf("date %s: %w", dateText, err))
+			continue
+		}
+
+		slog.Info("daily index fetched",
+			"filing_count", len(refs),
+			"date", dateText,
+		)
+		publishNewFilings(ctx, client, publisher, seen, refs)
 	}
 
-	slog.Info("daily index fetched",
-		"filing_count", len(refs),
-		"date", today.Format("2006-01-02"),
-	)
+	return errors.Join(indexErrors...)
+}
 
+// publishNewFilings resolves and publishes each filing in refs that isn't in
+// seen. A failure (resolveFilingXML or Publish erroring) is logged and
+// skipped, so a bad filing can't block the rest of the batch.
+//
+// A filing is added to seen after resolve and publish both succeed, or when
+// the parser rejects it outright (ErrFilingRejected, a 4xx). Any other
+// failure leaves it eligible for retry on later cycles, for as long as its
+// date stays in the lookback window. See main_test.go for the exact behavior
+// this locks in, including what happens to duplicate accession numbers.
+func publishNewFilings(ctx context.Context, client *edgarClient, publisher FilingPublisher, seen map[string]struct{}, refs []FilingRef) {
 	for _, ref := range refs {
 		acc := ref.AccessionNumber()
 		if _, alreadySeen := seen[acc]; alreadySeen {
@@ -89,7 +120,7 @@ func pollOnce(ctx context.Context, client *edgarClient, publisher FilingPublishe
 		rawXML, err := resolveFilingXML(ctx, client, ref)
 		if err != nil {
 			// Log and continue rather than aborting the whole cycle — one bad
-			// filing shouldn't block discovery of the rest of the day's filings.
+			// filing shouldn't block the rest of the batch.
 			slog.Warn("skipping filing",
 				"accession_number", acc,
 				"company", ref.CompanyName,
@@ -134,8 +165,6 @@ func pollOnce(ctx context.Context, client *edgarClient, publisher FilingPublishe
 			"company", ref.CompanyName,
 		)
 	}
-
-	return nil
 }
 
 // requireEnv reads key and exits the process if it's unset or empty — for
