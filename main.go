@@ -106,7 +106,7 @@ func pollOnce(ctx context.Context, client *edgarClient, publisher FilingPublishe
 // skipped, so a bad filing can't block the rest of the batch.
 //
 // A filing is added to seen after resolve and publish both succeed, or when
-// the parser rejects it outright (ErrFilingRejected, a 4xx). Any other
+// the parser rejects it outright (ErrFilingRejected, a 422). Any other
 // failure leaves it eligible for retry on later cycles, for as long as its
 // date stays in the lookback window. See main_test.go for the exact behavior
 // this locks in, including what happens to duplicate accession numbers.

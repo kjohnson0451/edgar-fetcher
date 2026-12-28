@@ -30,7 +30,7 @@ func loadSECLocation(t *testing.T) *time.Location {
 // seam FilingPublisher was designed for (see publisher.go's comment): swap
 // in a fake without touching pollOnce at all. failFor lets a specific
 // filing's Publish call be made to fail on command with a transient error;
-// rejectedFor makes it fail with ErrFilingRejected, as a 4xx would.
+// rejectedFor makes it fail with ErrFilingRejected, as a 422 would.
 type fakePublisher struct {
 	published   []FilingEnvelope
 	failFor     map[string]bool // keyed by AccessionNumber
