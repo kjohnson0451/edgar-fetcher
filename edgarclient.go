@@ -5,19 +5,14 @@ import (
 	"time"
 )
 
-// edgarClient wraps http.Client with three things SEC expects of automated
-// tools hitting sec.gov, plus the target host itself:
+// edgarClient wraps http.Client with three things every SEC request needs:
 //  1. A descriptive User-Agent identifying the requester — SEC's one
 //     documented hard requirement for scripted access.
 //  2. Self-imposed pacing, kept comfortably under the documented 10 req/sec
 //     ceiling. A polling fetcher has no real need to approach that limit,
 //     so we stay conservative rather than testing the edge of it.
-//  3. baseURL — previously hardcoded as "https://www.sec.gov" directly
-//     inside dailyindex.go and filing.go, which silently bypassed the
-//     edgar-source ExternalName Service created for exactly this purpose.
-//     Centralizing it here means every URL-building call site derives from
-//     one configurable value, and it doubles as the seam tests need to
-//     point at a local httptest.Server instead of a real host.
+//  3. baseURL — the scheme and host that every SEC URL is built from. Tests
+//     point it at a local httptest.Server instead of a real host.
 type edgarClient struct {
 	http      *http.Client
 	userAgent string
