@@ -45,11 +45,10 @@ func main() {
 	})
 	publisher := NewHTTPPublisher(parserURL)
 
-	// In-memory only — resets on pod restart. That's a known gap, not an
-	// oversight: durable dedupe state needs a StatefulSet/database, which
-	// doesn't exist yet. Until then, a restart may re-publish every filing
-	// in the lookback window once; edgar-parser should treat re-parses as
-	// idempotent rather than assume fetcher guarantees exactly-once delivery.
+	// In memory only, so a restart publishes every filing in the lookback
+	// window again. edgar-store will make that safe by replacing a filing's
+	// rows when it receives it again (ADR-0003), and will later track filing
+	// status in place of this map (ADR-0010). It doesn't exist yet.
 	seen := make(map[string]struct{})
 
 	ctx := context.Background()
