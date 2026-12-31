@@ -1,5 +1,8 @@
 name: schema-drift
-on: [pull_request, push]
+on:
+  pull_request:
+  push:
+    branches: [main]
 jobs:
   check-schema-drift:
     runs-on: ubuntu-latest
