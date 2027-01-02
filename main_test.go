@@ -130,22 +130,22 @@ func TestPollOnce_MixedBatch(t *testing.T) {
 
 		// PUBLISH_FAIL: resolves fine; fakePublisher is configured below
 		// to fail this one specifically.
-		"/Archives/edgar/data/1000003/000100000326000003/index.json":       {status: http.StatusOK, body: validIndexJSON},
+		"/Archives/edgar/data/1000003/000100000326000003/index.json":      {status: http.StatusOK, body: validIndexJSON},
 		"/Archives/edgar/data/1000003/000100000326000003/primary_doc.xml": {status: http.StatusOK, body: validDocXML},
 
 		// DUP_FAIL / DUP_SUCCESS: same accession number, different CIKs —
 		// first occurrence fails at the index.json hop, second succeeds.
-		"/Archives/edgar/data/1000004/000100000426000004/index.json":       {status: http.StatusNotFound},
-		"/Archives/edgar/data/9000004/000100000426000004/index.json":       {status: http.StatusOK, body: validIndexJSON},
+		"/Archives/edgar/data/1000004/000100000426000004/index.json":      {status: http.StatusNotFound},
+		"/Archives/edgar/data/9000004/000100000426000004/index.json":      {status: http.StatusOK, body: validIndexJSON},
 		"/Archives/edgar/data/9000004/000100000426000004/primary_doc.xml": {status: http.StatusOK, body: validDocXML},
 
 		// CLEAN_SUCCESS: resolves and publishes with no issues.
-		"/Archives/edgar/data/1000005/000100000526000005/index.json":       {status: http.StatusOK, body: validIndexJSON},
+		"/Archives/edgar/data/1000005/000100000526000005/index.json":      {status: http.StatusOK, body: validIndexJSON},
 		"/Archives/edgar/data/1000005/000100000526000005/primary_doc.xml": {status: http.StatusOK, body: validDocXML},
 
 		// REJECTED: resolves fine; fakePublisher is configured below to
 		// reject this one, as the parser would with a 422.
-		"/Archives/edgar/data/1000006/000100000626000006/index.json":       {status: http.StatusOK, body: validIndexJSON},
+		"/Archives/edgar/data/1000006/000100000626000006/index.json":      {status: http.StatusOK, body: validIndexJSON},
 		"/Archives/edgar/data/1000006/000100000626000006/primary_doc.xml": {status: http.StatusOK, body: validDocXML},
 
 		// Deliberately NOT registering any path for ALREADY_SEEN
