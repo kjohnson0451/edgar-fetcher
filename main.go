@@ -48,7 +48,7 @@ func main() {
 	// In memory only, so a restart publishes every filing in the lookback
 	// window again. edgar-store will make that safe by replacing a filing's
 	// rows when it receives it again (ADR-0003), and will later track filing
-	// status in place of this map (ADR-0010). It doesn't exist yet.
+	// status in place of this map (ADR-0010). It can't accept filings yet.
 	seen := make(map[string]struct{})
 
 	ctx := context.Background()
